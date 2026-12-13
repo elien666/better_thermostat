@@ -44,7 +44,7 @@ Screen 1 configures the room, its sensors, its comfort deadband (`Tolerance`), a
 #### `Control thermostat (optional)`
 - **What it does:** Mirrors the room's heating target on a `climate` entity that heats nothing itself, typically a wall thermostat, in both directions.
 - **Turning it** sets the room's target like a change on the Better Thermostat card: it leaves a preset it does not match, and **Last target change** names `control_thermostat` as the cause. Any other change of the target (card, preset, schedule, automation, a turn at a TRV) is written to the control thermostat.
-- **What it does not do:** The control thermostat is never calibrated, and its mode is neither read nor changed. The target is written on its own step and inside its own range, for example in steps of `0.5 °C`.
+- **What it does not do:** The control thermostat is never calibrated and its mode is never changed. While it is off, its setpoint is neither read nor written. The target is written on its own step and inside its own range, for example in steps of `0.5 °C`.
 - **Set it up:** Switch the control thermostat to manual mode, because Better Thermostat takes a setpoint from its own schedule for a turn. Remove direct links between it and the TRVs, such as a heating group on a Homematic IP hub: linked devices would copy the calibrated TRV setpoint back to it. Do not select it under the TRVs as well. Its temperature entity can still be the room temperature sensor.
 - **Details:** [Changes made on the control thermostat](/deep-explanations/data-updates/#changes-made-on-the-control-thermostat).
 

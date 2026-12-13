@@ -4,7 +4,8 @@ The control thermostat is a climate entity the user turns but that heats
 nothing itself, typically a wall thermostat. Its setpoint mirrors the room's
 heating target in both directions: a turn at it becomes the room's target, and
 a target that moves by any other path is written to it. It is never
-calibrated, and its mode is never read or written.
+calibrated and its mode is never written. While it is off, its setpoint is a
+placeholder of its integration: it is neither read nor written.
 
 It is no part of the control cycle. One write follows each move of the target
 and none goes out while the device already shows it, so the write budget of
@@ -24,6 +25,7 @@ from homeassistant.components.climate.const import (
     ATTR_MIN_TEMP,
     DOMAIN as CLIMATE_DOMAIN,
     SERVICE_SET_TEMPERATURE,
+    HVACMode,
 )
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE
 from homeassistant.exceptions import HomeAssistantError
@@ -61,6 +63,11 @@ SETPOINT_KEYS = (ATTR_TEMPERATURE,)
 # one is not a turn at the device.
 ECHO_MEMORY_SECONDS = 30.0
 
+# How often one value is written to a device that keeps showing another. A
+# device that takes the call and does not follow it, such as a locked one,
+# would otherwise be written again on every reconciliation tick.
+MAX_UNANSWERED_WRITES = 3
+
 
 @dataclass(slots=True)
 class ControlThermostatWrites:
@@ -74,10 +81,38 @@ class ControlThermostatWrites:
     lock : asyncio.Lock
         Held around a write, so two moves of the target reach the device in
         their order and the later one decides what it shows.
+    unanswered_value : float | None
+        The value last written that the device has not shown since, in °C.
+    unanswered_count : int
+        How many times in a row ``unanswered_value`` was written.
     """
 
     sent: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=8))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    unanswered_value: float | None = None
+    unanswered_count: int = 0
+
+    def shown(self) -> None:
+        """Record that the device shows the room's target."""
+        self.unanswered_value = None
+        self.unanswered_count = 0
+
+    def may_write(self, setpoint: float) -> bool:
+        """Count a write of ``setpoint`` and return whether it may go out.
+
+        Returns
+        -------
+        bool
+            False once the same value went out ``MAX_UNANSWERED_WRITES``
+            times and the device has not shown it.
+        """
+        if self.unanswered_value != setpoint:
+            self.unanswered_value = setpoint
+            self.unanswered_count = 0
+        if self.unanswered_count >= MAX_UNANSWERED_WRITES:
+            return False
+        self.unanswered_count += 1
+        return True
 
     def remember(self, setpoint: float, now: float) -> None:
         """Keep a written setpoint and the moment it went out."""
@@ -150,17 +185,37 @@ async def sync_control_thermostat(self: BetterThermostat) -> None:
             return
         state = self.hass.states.get(entity_id)
         target = self.heat_target_temperature
-        if state is None or state_says_nothing(state) or target is None:
+        if (
+            state is None
+            or state_says_nothing(state)
+            or state.state == HVACMode.OFF
+            or target is None
+        ):
             return
         value = _on_device_grid(self, state, target)
         current = read_setpoint_celsius(
             self, state, SETPOINT_KEYS, "sync_control_thermostat()"
         )
         step = device_setpoint_step(self, state, "sync_control_thermostat()")
+        writes = self.control_thermostat_writes
         if current is not None and abs(current - value) < setpoint_echo_window(step):
+            writes.shown()
             return
+        if not writes.may_write(value):
+            return
+        if writes.unanswered_count == MAX_UNANSWERED_WRITES:
+            _LOGGER.warning(
+                "better_thermostat %s: control thermostat %s still shows %s after "
+                "%s writes of %s; this is the last one until the target moves "
+                "or the device returns",
+                self.device_name,
+                entity_id,
+                current,
+                MAX_UNANSWERED_WRITES - 1,
+                value,
+            )
         # The device can report the write back while the call is in flight.
-        self.control_thermostat_writes.remember(value, self.clock.monotonic())
+        writes.remember(value, self.clock.monotonic())
         _LOGGER.debug(
             "better_thermostat %s: TO CONTROL THERMOSTAT set_temperature: %s "
             "from: %s to: %s",
@@ -204,7 +259,8 @@ async def trigger_control_thermostat_change(
 
     A report is a turn unless it leaves the setpoint where it was, shows the
     target in force, answers a write, or comes from a call of Better
-    Thermostat's own.
+    Thermostat's own. A device that is off, or switches its mode in the same
+    report, names no target.
     """
     if self.startup_running or self.devices_released:
         return
@@ -214,6 +270,14 @@ async def trigger_control_thermostat_change(
         return
     if old_state is None or state_says_nothing(old_state):
         # The device is back and may hold a target that is long outdated.
+        self.control_thermostat_writes.shown()
+        await sync_control_thermostat(self)
+        return
+    if new_state.state == HVACMode.OFF:
+        return
+    if new_state.state != old_state.state:
+        # Many integrations change the setpoint together with the mode, to a
+        # placeholder or to the value of a schedule.
         await sync_control_thermostat(self)
         return
 

@@ -23,6 +23,9 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.better_thermostat.core.target_change import ChangeCause
+from custom_components.better_thermostat.events.control_thermostat import (
+    MAX_UNANSWERED_WRITES,
+)
 from custom_components.better_thermostat.utils.const import CONF_CONTROL_THERMOSTAT
 from custom_components.better_thermostat.utils.helpers import entry_settings
 
@@ -296,6 +299,43 @@ async def test_the_reconciliation_tick_repeats_a_write_the_device_lost(hass):
 
     assert await wait_for(hass, lambda: _shown(control) == 22.0)
     assert bt.heat_target_temperature == 22.0
+
+
+async def test_a_device_that_never_shows_the_target_is_not_written_for_ever(hass):
+    """A locked device takes the call and keeps its value; each write costs radio."""
+    _, _, control = await _room(hass)
+    with patch.object(control, "async_set_temperature") as write:
+        await _set_target(hass, 22.0)
+        for _ in range(MAX_UNANSWERED_WRITES + 2):
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+            await hass.async_block_till_done()
+
+    assert write.await_count == MAX_UNANSWERED_WRITES
+
+
+async def test_a_setpoint_reported_while_off_is_not_a_turn(hass):
+    """An integration shows a placeholder setpoint for a device that is off."""
+    bt, _, control = await _room(hass)
+    await _set_target(hass, 21.0)
+
+    control._attr_hvac_mode = HVACMode.OFF
+    await _turn(hass, control, 4.5)
+
+    assert bt.heat_target_temperature == 21.0
+    assert _shown(control) == 4.5
+
+
+async def test_a_device_switched_on_again_is_given_the_target(hass):
+    bt, _, control = await _room(hass)
+    await _set_target(hass, 21.0)
+    control._attr_hvac_mode = HVACMode.OFF
+    await _turn(hass, control, 4.5)
+
+    control._attr_hvac_mode = HVACMode.HEAT
+    await _turn(hass, control, 12.0)
+
+    assert await wait_for(hass, lambda: _shown(control) == 21.0)
+    assert bt.heat_target_temperature == 21.0
 
 
 async def test_released_devices_leave_the_control_thermostat_alone(hass):

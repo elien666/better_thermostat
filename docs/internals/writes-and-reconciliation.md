@@ -215,8 +215,9 @@ another value, under the same 30-second bound as every device call and
 under a lock of its own, so two moves reach it in their order. A write
 it lost is not seen by the comparison above; the tick calls
 `sync_control_thermostat()` after it, which writes the target again
-where the device shows another value. Released devices get neither
-write.
+where the device shows another value, at most three times for one
+value (`MAX_UNANSWERED_WRITES`). Released devices and a control
+thermostat that is off get neither write.
 
 The same tick hosts the watchdog check: if no control cycle completed
 for 15 minutes, it logs an error and forces one. A cycle that is still
