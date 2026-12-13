@@ -41,6 +41,12 @@ Screen 1 configures the room, its sensors, its comfort deadband (`Tolerance`), a
   - Includes a built-in **4-minute (240 s) compressor anti-short-cycling guard** between cooling runs.
 - **A reversible AC as heater and cooler:** Select the same `climate` entity here and under the TRVs. Better Thermostat switches it to `cool` when the room is too warm, to `heat` when it is too cold, and `off` while the room sits between the heating and the cooling target.
 
+#### `Control thermostat (optional)`
+- **What it does:** Mirrors the room's heating target on a wall thermostat (`climate.*`) that heats nothing itself, in both directions.
+- **Turning it** sets the room's target like a change on the Better Thermostat card. Any other change of the target (card, preset, schedule, automation, a turn at a radiator thermostat) is written to the wall thermostat.
+- **What it does not do:** The wall thermostat is never calibrated, and its mode is neither read nor changed. Its value is rounded to its own step, for example `0.5 °C`.
+- **Set it up:** Switch the wall thermostat to manual mode, so its own schedule does not change the target, and remove direct links between it and the radiator thermostats. Do not select it under the TRVs as well. It can still be the room temperature sensor through its temperature entity.
+
 #### `Humidity sensor` *(Optional)*
 - **What it does:** Shows current ambient humidity on the Better Thermostat entity and powers the `humidity_high` and `current_humidity_changed` device triggers (used by the [High Humidity Alert blueprint](/setup/automation-blueprints/)). It does not alter target temperatures.
 

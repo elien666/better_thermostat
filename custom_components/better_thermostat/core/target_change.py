@@ -35,6 +35,9 @@ class ChangeCause(StrEnum):
     TRV = "trv"
     # The cooler reported a new setpoint and the room took it over.
     COOLER = "cooler"
+    # The control thermostat, a wall unit that drives no heating of its own,
+    # was turned.
+    CONTROL_THERMOSTAT = "control_thermostat"
     # The target was moved into the range the devices allow.
     RANGE = "range"
     # Any other path; the thermostat moved the setting on its own.

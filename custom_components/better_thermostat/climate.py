@@ -58,6 +58,7 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import (
     async_track_state_change_event,
@@ -113,6 +114,11 @@ from .entity import (
     publish_when_availability_changed,
 )
 from .events.contact import CLOSED_WORDS, INACTIVE_WORDS, OPEN_WORDS
+from .events.control_thermostat import (
+    ControlThermostatWrites,
+    sync_control_thermostat,
+    trigger_control_thermostat_change,
+)
 from .events.cooler import COOLING_MODES, trigger_cooler_change
 from .events.door import door_queue, trigger_door_change
 from .events.temperature import (
@@ -169,6 +175,7 @@ from .utils.const import (
     CONF_AVAILABILITY_GUARD,
     CONF_AVAILABILITY_GUARD_GRACE_SECONDS,
     CONF_CHILD_LOCK,
+    CONF_CONTROL_THERMOSTAT,
     CONF_COOLER,
     CONF_DISTRIBUTE_VALVE_BY_TRV_TEMPERATURE,
     CONF_DOOR_OFF_DELAY,
@@ -195,6 +202,7 @@ from .utils.const import (
     DEFAULT_TARGET_TEMP,
     DEPRECATED_STATE_ATTRIBUTES,
     DOMAIN,
+    SIGNAL_TARGET_CHANGED,
     SUPPORT_FLAGS,
     VERSION,
     CalibrationMode,
@@ -958,6 +966,7 @@ def _configured_bt_config(settings: BtSettings, unit: UnitOfTemperature) -> BtCo
         sensor_entity_id=settings[CONF_TEMPERATURE_SENSOR],
         humidity_sensor_entity_id=settings.get(CONF_HUMIDITY_SENSOR) or None,
         cooler_entity_id=settings.get(CONF_COOLER) or None,
+        control_thermostat_entity_id=settings.get(CONF_CONTROL_THERMOSTAT) or None,
         window_sensor_entity_id=settings.get(CONF_WINDOW_SENSORS) or None,
         window_open_delay_seconds=_configured_delay(
             settings.get(CONF_WINDOW_OFF_DELAY), name, CONF_WINDOW_OFF_DELAY
@@ -1179,6 +1188,11 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
     def cooler_entity_id(self) -> str | None:
         """Return the cooler entity id."""
         return self.config.cooler_entity_id
+
+    @property
+    def control_thermostat_entity_id(self) -> str | None:
+        """Return the entity id of the control thermostat."""
+        return self.config.control_thermostat_entity_id
 
     @property
     def window_sensor_entity_id(self) -> str | None:
@@ -1613,6 +1627,7 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
         self.version = VERSION
         # Monotonic time of the user's last change of the room target or mode.
         self.last_user_change_monotonic: float | None = None
+        self.control_thermostat_writes = ControlThermostatWrites()
         self.last_external_sensor_change: datetime = self.clock.now() - timedelta(
             hours=2
         )
@@ -2427,6 +2442,30 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
         trv_record.min_local_calibration = max(trv_record.min_local_calibration, lowest)
         trv_record.max_local_calibration = min(
             trv_record.max_local_calibration, highest
+        )
+
+    def _supersede_held_device_reports(self) -> None:
+        """Discard held TRV reports a new room target has overtaken."""
+        _supersede_held_reports(self, snapshot_setpoints=True)
+
+    async def _trigger_control_thermostat_change(
+        self, event: Event[EventStateChangedData]
+    ) -> None:
+        await check_and_update_degraded_mode(self)
+        self.async_set_context(event.context)
+        if event.data.get("new_state") is None:
+            return
+
+        self._spawn_owned(
+            trigger_control_thermostat_change(self, event),
+            name=f"bt_trigger_control_thermostat_{self.device_name}",
+        )
+
+    @callback
+    def _on_target_changed(self) -> None:
+        self._spawn_owned(
+            sync_control_thermostat(self),
+            name=f"bt_sync_control_thermostat_{self.device_name}",
         )
 
     async def startup(self) -> None:
@@ -4065,6 +4104,23 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
                 # stored for the first cycle after it is switched on, and that
                 # switch requests a cycle of its own.
                 request_control_cycle(self)
+        if self.control_thermostat_entity_id is not None:
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass,
+                    [self.control_thermostat_entity_id],
+                    self._trigger_control_thermostat_change,
+                )
+            )
+            self.async_on_remove(
+                async_dispatcher_connect(
+                    self.hass,
+                    SIGNAL_TARGET_CHANGED.format(self.unique_id),
+                    self._on_target_changed,
+                )
+            )
+            # The signal reports moves only; this is where it starts from.
+            self._on_target_changed()
         if self.outdoor_sensor_entity_id is not None:
             self.async_on_remove(
                 async_track_state_change_event(

@@ -8,6 +8,7 @@
           "name": "Nome",
           "thermostat": "Il termostato reale",
           "cooler": "Il dispositivo di raffreddamento (opzionale)",
+          "control_thermostat": "Termostato di comando (facoltativo)",
           "temperature_sensor": "Sensore di temperatura ambiente",
           "humidity_sensor": "Sensore di umidità",
           "window_sensors": "Sensore finestra",
@@ -32,6 +33,7 @@
           "name": "Il nome di questo termostato e del suo dispositivo in Home Assistant.",
           "thermostat": "Le valvole termostatiche (TRV) di questa stanza. Better Thermostat le comanda insieme.",
           "cooler": "Facoltativo. Un condizionatore o un'altra entità clima che raffredda questa stanza insieme ai termostati.",
+          "control_thermostat": "Facoltativo. Un termostato a parete che non riscalda. Ruotandolo si imposta la temperatura desiderata della stanza, che viene mostrata su di esso.",
           "temperature_sensor": "Il sensore di temperatura della stanza su cui Better Thermostat regola. Posizionalo lontano dal radiatore.",
           "humidity_sensor": "Facoltativo. Il valore è mostrato sul termostato e usato dai trigger di umidità.",
           "window_sensors": "Facoltativo. Un sensore o un gruppo che segnala una finestra aperta; finché lo fa, il riscaldamento è in pausa.",
@@ -97,7 +99,10 @@
       "trv_no_target_temperature": "{trv} non accetta una temperatura obiettivo. Seleziona un termostato che la accetti.",
       "cooler_is_better_thermostat": "{cooler} è un Better Thermostat. Seleziona invece un dispositivo di raffreddamento reale.",
       "cooler_no_target_temperature": "{cooler} non accetta una temperatura obiettivo. Seleziona un dispositivo di raffreddamento che la accetti.",
-      "bound_sensor_calibration_mode": "Questo termostato regola in base a un sensore di temperatura associato a esso (Matter Binding) e controlla da solo la stanza. Scegli Nessuna calibrazione: qualsiasi altra modalità aggiunge un secondo anello di regolazione sopra quello del termostato."
+      "bound_sensor_calibration_mode": "Questo termostato regola in base a un sensore di temperatura associato a esso (Matter Binding) e controlla da solo la stanza. Scegli Nessuna calibrazione: qualsiasi altra modalità aggiunge un secondo anello di regolazione sopra quello del termostato.",
+      "control_thermostat_is_device": "{control_thermostat} è già un termostato o il raffrescatore di questa stanza.",
+      "control_thermostat_is_better_thermostat": "{control_thermostat} è un Better Thermostat e non può essere il termostato di comando.",
+      "control_thermostat_no_target_temperature": "{control_thermostat} non accetta una temperatura desiderata."
     },
     "abort": {
       "single_instance_allowed": "È consentito un solo termostato per ogni dispositivo reale.",
@@ -132,6 +137,7 @@
           "target_temp_step": "Passo della temperatura target",
           "presets": "Preset abilitati",
           "cooler": "Il dispositivo di raffreddamento (opzionale)",
+          "control_thermostat": "Termostato di comando (facoltativo)",
           "distribute_valve_by_trv_temperature": "Ripartisci l'apertura della valvola in base alla temperatura propria di ogni TRV"
         },
         "data_description": {
@@ -156,6 +162,7 @@
           "target_temp_step": "Di quanto cambia l'obiettivo a ogni passo. Auto usa il passo più grossolano dei tuoi termostati.",
           "presets": "Seleziona i preset che vuoi rendere disponibili per questo termostato.",
           "cooler": "Facoltativo. Un condizionatore o un'altra entità clima che raffredda questa stanza insieme ai termostati.",
+          "control_thermostat": "Facoltativo. Un termostato a parete che non riscalda. Ruotandolo si imposta la temperatura desiderata della stanza, che viene mostrata su di esso.",
           "distribute_valve_by_trv_temperature": "Solo per due o più TRV con la modalità di calibrazione MPC o MPC v2. Disattivato: ogni TRV riceve la stessa apertura della valvola. Attivato: un TRV che misura più freddo del TRV più caldo della stanza si apre di più, dell'8 % per °C (4,4 % per °F) di differenza. Vengono confrontate le letture proprie dei TRV, quindi un Sonoff TRVZB o TRV-ZBT deve avere selezionato il proprio sensore e l'opzione «Mantieni la selezione del sensore del TRV» attiva. Un TRV calibrato tramite offset riceve l'apertura della valvola della stanza."
         }
       },
@@ -197,7 +204,10 @@
       "trv_no_target_temperature": "{trv} non accetta una temperatura obiettivo. Seleziona un termostato che la accetti.",
       "cooler_is_better_thermostat": "{cooler} è un Better Thermostat. Seleziona invece un dispositivo di raffreddamento reale.",
       "cooler_no_target_temperature": "{cooler} non accetta una temperatura obiettivo. Seleziona un dispositivo di raffreddamento che la accetti.",
-      "bound_sensor_calibration_mode": "Questo termostato regola in base a un sensore di temperatura associato a esso (Matter Binding) e controlla da solo la stanza. Scegli Nessuna calibrazione: qualsiasi altra modalità aggiunge un secondo anello di regolazione sopra quello del termostato."
+      "bound_sensor_calibration_mode": "Questo termostato regola in base a un sensore di temperatura associato a esso (Matter Binding) e controlla da solo la stanza. Scegli Nessuna calibrazione: qualsiasi altra modalità aggiunge un secondo anello di regolazione sopra quello del termostato.",
+      "control_thermostat_is_device": "{control_thermostat} è già un termostato o il raffrescatore di questa stanza.",
+      "control_thermostat_is_better_thermostat": "{control_thermostat} è un Better Thermostat e non può essere il termostato di comando.",
+      "control_thermostat_no_target_temperature": "{control_thermostat} non accetta una temperatura desiderata."
     }
   },
   "issues": {
@@ -637,6 +647,7 @@
           "preset_temperature": "Preset temperature",
           "trv": "Thermostat valve",
           "cooler": "Cooler",
+          "control_thermostat": "Termostato di comando",
           "range": "Device range",
           "other": "Better Thermostat"
         },
@@ -689,6 +700,7 @@
           "preset_temperature": "Preset temperature",
           "trv": "Thermostat valve",
           "cooler": "Cooler",
+          "control_thermostat": "Termostato di comando",
           "range": "Device range",
           "other": "Better Thermostat"
         },

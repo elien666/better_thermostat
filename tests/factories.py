@@ -305,6 +305,7 @@ STAND_IN_DEFAULTS: dict[str, Callable[[], object]] = {
     "task_manager": TaskManager,
     "bt_target_temperature_step": lambda: None,
     "availability_guard_entity_id": lambda: None,
+    "control_thermostat_entity_id": lambda: None,
     "_unique_id": lambda: None,
 }
 
