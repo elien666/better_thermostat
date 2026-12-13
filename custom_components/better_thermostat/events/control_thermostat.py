@@ -1,26 +1,31 @@
-"""Keep a wall thermostat and the room's heating target in step.
+"""Keep the control thermostat and the room's heating target in step.
 
 The control thermostat is a climate entity the user turns but that heats
-nothing itself. Its setpoint mirrors the room's heating target in both
-directions: a turn at it becomes the room's target, and a target that moves by
-any other path is written to it. It is never calibrated, and its mode is never
-read or written.
+nothing itself, typically a wall thermostat. Its setpoint mirrors the room's
+heating target in both directions: a turn at it becomes the room's target, and
+a target that moves by any other path is written to it. It is never
+calibrated, and its mode is never read or written.
+
+It is no part of the control cycle. One write follows each move of the target
+and none goes out while the device already shows it, so the write budget of
+the TRVs does not apply; the call is bounded like every other device call.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from dataclasses import dataclass, field
 import logging
 from typing import TYPE_CHECKING
 
 from homeassistant.components.climate.const import (
-    ATTR_TARGET_TEMP_STEP,
+    ATTR_MAX_TEMP,
+    ATTR_MIN_TEMP,
     DOMAIN as CLIMATE_DOMAIN,
     SERVICE_SET_TEMPERATURE,
 )
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE
-from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.better_thermostat.core.target_change import ChangeCause
@@ -28,22 +33,27 @@ from custom_components.better_thermostat.utils.helpers import (
     celsius_to_system_temperature,
     device_setpoint_step,
     is_own_context,
-    normalize_step,
+    on_cooler_grid,
+    read_bound_celsius,
     read_setpoint_celsius,
     setpoint_echo_window,
     state_says_nothing,
+)
+from custom_components.better_thermostat.utils.retry import (
+    command_cancellation_as_disconnect,
+    device_call_deadline,
 )
 from custom_components.better_thermostat.utils.scheduler import request_control_cycle
 from custom_components.better_thermostat.utils.target_changes import change_cause
 
 if TYPE_CHECKING:
-    from homeassistant.core import Event, EventStateChangedData
+    from homeassistant.core import Event, EventStateChangedData, State
 
     from custom_components.better_thermostat.climate import BetterThermostat
 
 _LOGGER = logging.getLogger(__name__)
 
-# A wall thermostat has one setpoint.
+# A control thermostat has one setpoint.
 SETPOINT_KEYS = (ATTR_TEMPERATURE,)
 
 # How long a written value is recognised when the device reports it late. Two
@@ -54,108 +64,157 @@ ECHO_MEMORY_SECONDS = 30.0
 
 @dataclass(slots=True)
 class ControlThermostatWrites:
-    """The setpoints recently written to the control thermostat, in °C."""
+    """The setpoints written to the control thermostat it may still report.
+
+    Attributes
+    ----------
+    sent : deque[tuple[float, float]]
+        Each written setpoint in °C with the monotonic time it went out,
+        oldest first.
+    lock : asyncio.Lock
+        Held around a write, so two moves of the target reach the device in
+        their order and the later one decides what it shows.
+    """
 
     sent: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=8))
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def remember(self, setpoint: float, now: float) -> None:
         """Keep a written setpoint and the moment it went out."""
         self.sent.append((setpoint, now))
 
-    def is_echo(self, setpoint: float, window: float, now: float) -> bool:
-        """Return whether ``setpoint`` answers a recent write."""
-        return any(
-            now - sent_at <= ECHO_MEMORY_SECONDS and abs(setpoint - sent) < window
-            for sent, sent_at in self.sent
-        )
+    def settle(self, setpoint: float, window: float, now: float) -> bool:
+        """Return whether ``setpoint`` answers a write, and retire that write.
+
+        The device answers its writes in order, so the oldest write the report
+        matches is the one it answers, and the writes before that one are
+        retired with it. A write older than ``ECHO_MEMORY_SECONDS`` is
+        answered by nothing any more.
+
+        Parameters
+        ----------
+        setpoint : float
+            The setpoint the device reports, in °C.
+        window : float
+            The largest difference that still counts as the same setpoint.
+        now : float
+            The current monotonic time.
+
+        Returns
+        -------
+        bool
+            True when the report answers a write that was still remembered.
+        """
+        while self.sent and now - self.sent[0][1] > ECHO_MEMORY_SECONDS:
+            self.sent.popleft()
+        for index, (sent, _) in enumerate(self.sent):
+            if abs(setpoint - sent) < window:
+                for _ in range(index + 1):
+                    self.sent.popleft()
+                return True
+        return False
 
 
-def _on_device_grid(
-    self: BetterThermostat, state: State, target: float
-) -> tuple[float, float]:
-    """Return ``target`` as the device can hold it.
+def _on_device_grid(self: BetterThermostat, state: State, target: float) -> float:
+    """Return ``target`` in °C as the control thermostat can hold it.
 
-    Returns
-    -------
-    tuple[float, float]
-        The value to send in the system unit and the same value in °C.
+    The value lies on the device's own grid and inside its own range, which
+    can be narrower than the room's: Home Assistant refuses a setpoint outside
+    it.
     """
-    system = celsius_to_system_temperature(self.hass, target)
-    step = normalize_step(state.attributes.get(ATTR_TARGET_TEMP_STEP))
-    value = round(system / step) * step
-    lowest = state.attributes.get("min_temp")
-    highest = state.attributes.get("max_temp")
-    if lowest is not None:
-        value = max(float(lowest), value)
-    if highest is not None:
-        value = min(float(highest), value)
-    value = round(value, 2)
-    # The offset between the two units cancels out in the difference.
-    degree = celsius_to_system_temperature(
-        self.hass, target + 1.0
-    ) - celsius_to_system_temperature(self.hass, target)
-    return value, target + (value - system) / degree
+    value = on_cooler_grid(self, state, target)
+    lowest = read_bound_celsius(
+        self, state, ATTR_MIN_TEMP, lower=True, context="sync_control_thermostat()"
+    )
+    highest = read_bound_celsius(
+        self, state, ATTR_MAX_TEMP, lower=False, context="sync_control_thermostat()"
+    )
+    if lowest is not None and value < lowest:
+        value = lowest
+    if highest is not None and highest < value:
+        value = highest
+    return value
 
 
 async def sync_control_thermostat(self: BetterThermostat) -> None:
-    """Write the room's heating target to the control thermostat if it differs."""
+    """Write the room's heating target to the control thermostat if it differs.
+
+    The state and the target are read under the lock, so a call that waited
+    for an earlier write sends the target in force by then.
+    """
     entity_id = self.control_thermostat_entity_id
-    if entity_id is None or self.startup_running or self.devices_released:
+    if entity_id is None:
         return
-    state = self.hass.states.get(entity_id)
-    target = self.heat_target_temperature
-    if state_says_nothing(state) or target is None:
-        return
-    value, value_celsius = _on_device_grid(self, state, target)
-    current = read_setpoint_celsius(
-        self, state, SETPOINT_KEYS, "sync_control_thermostat()"
-    )
-    step = device_setpoint_step(self, state, "sync_control_thermostat()")
-    if current is not None and abs(current - value_celsius) < setpoint_echo_window(
-        step
-    ):
-        return
-    self.control_thermostat_writes.remember(value_celsius, self.clock.monotonic())
-    _LOGGER.debug(
-        "better_thermostat %s: writing %s to control thermostat %s",
-        self.device_name,
-        value,
-        entity_id,
-    )
-    try:
-        await self.hass.services.async_call(
-            CLIMATE_DOMAIN,
-            SERVICE_SET_TEMPERATURE,
-            {ATTR_ENTITY_ID: entity_id, ATTR_TEMPERATURE: value},
-            blocking=True,
-            context=self.command_contexts.open_unrelated(),
+    async with self.control_thermostat_writes.lock:
+        if self.startup_running or self.devices_released:
+            return
+        state = self.hass.states.get(entity_id)
+        target = self.heat_target_temperature
+        if state is None or state_says_nothing(state) or target is None:
+            return
+        value = _on_device_grid(self, state, target)
+        current = read_setpoint_celsius(
+            self, state, SETPOINT_KEYS, "sync_control_thermostat()"
         )
-    except HomeAssistantError as err:
-        # The room's heating does not depend on the wall thermostat; the next
-        # move of the target, or its return, writes again.
-        _LOGGER.warning(
-            "better_thermostat %s: could not write the target to %s: %s",
+        step = device_setpoint_step(self, state, "sync_control_thermostat()")
+        if current is not None and abs(current - value) < setpoint_echo_window(step):
+            return
+        # The device can report the write back while the call is in flight.
+        self.control_thermostat_writes.remember(value, self.clock.monotonic())
+        _LOGGER.debug(
+            "better_thermostat %s: TO CONTROL THERMOSTAT set_temperature: %s "
+            "from: %s to: %s",
             self.device_name,
             entity_id,
-            err,
+            current,
+            value,
         )
+        try:
+            async with device_call_deadline():
+                with command_cancellation_as_disconnect():
+                    await self.hass.services.async_call(
+                        CLIMATE_DOMAIN,
+                        SERVICE_SET_TEMPERATURE,
+                        {
+                            ATTR_ENTITY_ID: entity_id,
+                            ATTR_TEMPERATURE: celsius_to_system_temperature(
+                                self.hass, value
+                            ),
+                        },
+                        blocking=True,
+                        context=self.command_contexts.open_unrelated(),
+                    )
+        except (HomeAssistantError, TimeoutError, ConnectionError) as err:
+            # The room's heating does not depend on the control thermostat.
+            # The next move of the target, the device's return or the
+            # reconciliation tick writes again.
+            _LOGGER.warning(
+                "better_thermostat %s: set_temperature for control thermostat %s "
+                "failed (%s); will retry on a later reconciliation",
+                self.device_name,
+                entity_id,
+                err,
+            )
 
 
 async def trigger_control_thermostat_change(
     self: BetterThermostat, event: Event[EventStateChangedData]
 ) -> None:
-    """Take a turn at the control thermostat as the room's heating target."""
+    """Take a turn at the control thermostat as the room's heating target.
+
+    A report is a turn unless it leaves the setpoint where it was, shows the
+    target in force, answers a write, or comes from a call of Better
+    Thermostat's own.
+    """
     if self.startup_running or self.devices_released:
         return
     new_state = event.data.get("new_state")
     old_state = event.data.get("old_state")
     if new_state is None or state_says_nothing(new_state):
         return
-    if state_says_nothing(old_state):
+    if old_state is None or state_says_nothing(old_state):
         # The device is back and may hold a target that is long outdated.
         await sync_control_thermostat(self)
-        return
-    if is_own_context(self, event.context):
         return
 
     previous = read_setpoint_celsius(
@@ -169,14 +228,17 @@ async def trigger_control_thermostat_change(
         return
     step = device_setpoint_step(self, new_state, "trigger_control_thermostat_change()")
     window = setpoint_echo_window(step)
-    if (
+    if abs(reported - previous) < window:
         # An attribute refresh, such as a new room temperature.
-        abs(reported - previous) < window
+        return
+    answers_a_write = self.control_thermostat_writes.settle(
+        reported, window, self.clock.monotonic()
+    )
+    if (
+        answers_a_write
+        or is_own_context(self, event.context)
         # The target in force, as this device holds it.
         or abs(reported - current_target) < window
-        or self.control_thermostat_writes.is_echo(
-            reported, window, self.clock.monotonic()
-        )
     ):
         return
 
@@ -197,6 +259,8 @@ async def trigger_control_thermostat_change(
     ):
         self.heat_target_temperature = self._applied_target(reported)
         self._enforce_cool_above_heat()
+        # A turn at the device is a manual target like one set through the
+        # entity: it leaves a preset it does not match.
         self._record_manual_targets(heating=True, cooling=False)
     self._supersede_held_device_reports()
     self.async_write_ha_state()

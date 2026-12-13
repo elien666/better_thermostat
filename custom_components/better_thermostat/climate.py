@@ -4296,6 +4296,9 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
     async def _reconcile_tick(self, now: datetime | None = None) -> None:
         """Periodic reconciliation tick (see controlling.reconcile_tick)."""
         await reconcile_tick(self, now)
+        # No control cycle writes the control thermostat, so a write it lost
+        # is repeated here.
+        await sync_control_thermostat(self)
 
     async def _maintenance_tick(self, event: datetime | None = None) -> None:
         """Periodic maintenance tick: runs valve exercise when due and enabled."""
