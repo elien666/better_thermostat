@@ -14,15 +14,18 @@ from homeassistant.components.climate import (
 )
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import Context
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.better_thermostat.utils.const import CONF_CONTROL_THERMOSTAT
+from custom_components.better_thermostat.utils.helpers import entry_settings
 
 from .conftest import (
     BT_ENTITY,
     WRITE_BUDGET,
     SimulatedClimate,
+    accepted_form,
     build_devices,
     make_entry,
     set_room_sensor,
@@ -192,3 +195,57 @@ async def test_released_devices_leave_the_wall_unit_alone(hass):
     assert _shown(wall) == 25.0
     assert bt.heat_target_temperature == 22.0
     assert before != 22.0
+
+
+async def _submit_options(hass, entry, control_thermostat: str):
+    """Submit the first options step with ``control_thermostat`` chosen."""
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"],
+        accepted_form(form, **{CONF_CONTROL_THERMOSTAT: control_thermostat}),
+    )
+    return result
+
+
+async def test_the_options_offer_the_wall_unit_and_keep_it(hass):
+    await build_devices(hass, GENERIC_HEAT_TRV, WALL)
+    set_room_sensor(hass, 19.0)
+    entry = make_entry(GENERIC_HEAT_TRV)
+    await setup_entry(hass, entry)
+    await wait_for_startup(hass, entry)
+
+    result = await _submit_options(hass, entry, WALL_ID)
+    while result["type"] is FlowResultType.FORM:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], accepted_form(result)
+        )
+    await hass.async_block_till_done()
+
+    assert entry_settings(entry)[CONF_CONTROL_THERMOSTAT] == WALL_ID
+
+
+async def test_a_head_of_the_room_is_refused_as_wall_unit(hass):
+    await build_devices(hass, GENERIC_HEAT_TRV)
+    set_room_sensor(hass, 19.0)
+    entry = make_entry(GENERIC_HEAT_TRV)
+    await setup_entry(hass, entry)
+    await wait_for_startup(hass, entry)
+
+    result = await _submit_options(hass, entry, GENERIC_HEAT_TRV.entity_id)
+
+    assert result["errors"] == {CONF_CONTROL_THERMOSTAT: "control_thermostat_is_device"}
+
+
+async def test_a_climate_without_a_target_is_refused_as_wall_unit(hass):
+    await build_devices(hass, GENERIC_HEAT_TRV)
+    set_room_sensor(hass, 19.0)
+    entry = make_entry(GENERIC_HEAT_TRV)
+    await setup_entry(hass, entry)
+    await wait_for_startup(hass, entry)
+    hass.states.async_set("climate.no_target", "heat", {"supported_features": 0})
+
+    result = await _submit_options(hass, entry, "climate.no_target")
+
+    assert result["errors"] == {
+        CONF_CONTROL_THERMOSTAT: "control_thermostat_no_target_temperature"
+    }
